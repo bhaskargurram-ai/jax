@@ -1933,6 +1933,35 @@ class DistributionsTest(RandomTestBase):
     self.assertAllClose(samples.var(), n * p * (1 - p) , rtol=0.036,
                         check_dtypes=False)
 
+  @jtu.sample_product(
+      [dict(n=n, p=p) for n, p in [
+          (1e8, 0.5), (1e9, 0.3), (1e9, 0.5), (2**31 - 1, 0.5),
+          (1e8, 1e-5), (1e9, 1e-7)]],
+      dtype=jtu.dtypes.supported([np.float32, np.float64]),
+  )
+  def testBinomialSampleLargeCount(self, n, p, dtype):
+    # The BTRS acceptance test used to lose all precision in float32 for large
+    # n, which biased the mean and inflated the variance by up to 40%.
+    # Pass n and p in dtype so that the computation happens in dtype, and
+    # compare against them as represented (2**31 - 1 rounds to 2**31 in
+    # float32). Above 2**24, float32 samples are on a grid coarser than 1,
+    # which is negligible compared to the standard deviations here.
+    n, p = np.asarray(n, dtype), np.asarray(p, dtype)
+    key = self.make_key(0)
+    num_samples = 100_000
+    samples = random.binomial(key, n, p, shape=(num_samples,), dtype=dtype)
+    samples = np.asarray(samples, np.float64)
+    n, p = float(n), float(p)
+    mean, var = n * p, n * p * (1 - p)
+    self.assertLess(abs(samples.mean() - mean), 5 * np.sqrt(var / num_samples))
+    # The standard error of the sample variance is about 0.45% here.
+    self.assertAllClose(samples.var(), var, rtol=0.025, check_dtypes=False)
+    if mean > 1e4:
+      self._CheckKolmogorovSmirnovCDF(samples[:10000],
+                                      scipy.stats.binom(n, p).cdf)
+    else:
+      self._CheckChiSquared(samples.astype(int), scipy.stats.binom(n, p).pmf)
+
   def testBinomialCornerCases(self):
     key = lambda: self.make_key(0)
 

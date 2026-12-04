@@ -4582,6 +4582,24 @@ def _stirling_approx_tail(k):
       use_tail_values, stirling_tail_vals[jnp.asarray(k, dtype='int32')], approx)
 
 
+def _bd0(d, y, log_y_over_x):
+  # Computes y * log(y / x) - d for y = x + d, the "bd0" function of Loader
+  # (2000), "Fast and accurate computation of binomial probabilities".
+  direct = y * log_y_over_x - d
+  if dtypes.finfo(direct.dtype).bits > 32:
+    # The direct formula loses about eps * |d| to cancellation, which is
+    # negligible in 64-bit precision, so skip the more expensive series.
+    return direct
+  # In lower precision that loss is too large when |d| << y, so there we use
+  # the series d * v + 2 * y * (atanh(v) - v) with v = d / (2 * y - d), which
+  # for |v| < 0.1 is truncated well below float32 precision.
+  v = d / (2 * y - d)
+  v2 = v * v
+  series = 1 / 3 + v2 * (1 / 5 + v2 * (1 / 7 + v2 / 9))
+  small = d * v + 2 * y * v * v2 * series
+  return lax.select(jnp.abs(v) < 0.1, small, direct)
+
+
 @jit(static_argnums=(3, 4, 5), inline=Inline.JAX_EARLY)
 def _binomial_inversion(key: Key, count, prob, shape, dtype, max_iters):
   if config.enable_checks.value:
@@ -4618,9 +4636,12 @@ def _btrs(key: Key, count, prob, shape, dtype, max_iters):
   a = -0.0873 + 0.0248 * b + 0.01 * prob
   c = count * prob + 0.5
   v_r = 0.92 - 4.2 / b
-  r = prob / (1 - prob)
   alpha = (2.83 + 5.1 / b) * stddev
   m = jnp.floor((count + 1) * prob)
+  # log((count - m + 1) * prob / ((m + 1) * (1 - prob))), written so that it
+  # doesn't cancel for large counts, where the ratio is very close to one.
+  log_ratio = jnp.log1p(
+      ((count + 1) * prob - m - (1 - prob)) / ((m + 1) * (1 - prob)))
 
   def body_fn(carry):
     i, k_out, accepted, key = carry
@@ -4633,10 +4654,17 @@ def _btrs(key: Key, count, prob, shape, dtype, max_iters):
     k = jnp.floor((2 * a / us + b) * u + c)
     reject = (k < 0) | (k > count)
     v = jnp.log(v * alpha / (a / (us * us) + b))
+    # log(f(k) / f(m)) via Stirling's formula, expressed in terms of d = k - m
+    # so that the large terms cancel analytically rather than in floating
+    # point, which loses all precision in float32 for large counts.
+    d = k - m
+    log_k1 = jnp.log1p(d / (m + 1))  # log((k + 1) / (m + 1))
+    log_nk1 = jnp.log1p(-d / (count - m + 1))  # log((n - k + 1) / (n - m + 1))
     ub = (
-      (m + 0.5) * jnp.log((m + 1) / (r * (count - m + 1)))
-      + (count + 1) * jnp.log((count - m + 1) / (count - k + 1))
-      + (k + 0.5) * jnp.log(r * (count - k + 1) / (k + 1))
+      d * log_ratio
+      - _bd0(d, k + 1, log_k1)
+      - _bd0(-d, count - k + 1, log_nk1)
+      + 0.5 * (log_k1 + log_nk1)
       + _stirling_approx_tail(m)
       + _stirling_approx_tail(count - m)
       - _stirling_approx_tail(k)
