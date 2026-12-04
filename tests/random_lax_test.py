@@ -1879,6 +1879,19 @@ class DistributionsTest(RandomTestBase):
     self._CheckKolmogorovSmirnovCDF(samples, scipy.stats.invgauss(mu=mean).cdf)
 
   @jtu.sample_product(
+      mean=[10., 1e3, 1e4],
+      dtype=jtu.dtypes.supported([np.float32, np.float64]),
+  )
+  def testWaldLargeMean(self, mean, dtype):
+    # For large mean * normal**2 the smaller root of the sampler's quadratic
+    # used to suffer from cancellation, giving zero or negative samples in
+    # float32 (about 0.4% at mean=1e3 and 17% at mean=1e4).
+    key = self.make_key(0)
+    samples = random.wald(key, mean, shape=(10000,), dtype=dtype)
+    self.assertTrue(jnp.all(samples > 0))
+    self._CheckKolmogorovSmirnovCDF(samples, scipy.stats.invgauss(mu=mean).cdf)
+
+  @jtu.sample_product(
       p=[0.2, 0.3, 0.4, 0.5 ,0.6],
       dtype=jtu.dtypes.supported([np.int16, np.int32, np.int64]),
       use_jit=[False, True])

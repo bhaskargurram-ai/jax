@@ -4350,11 +4350,14 @@ def _wald(key: Key, mean, shape, dtype, out_sharding=None) -> Array:
   v = normal(k1, shape, dtype, out_sharding=sample_s)
   z = uniform(k2, shape, dtype, out_sharding=sample_s)
   y = lax.integer_pow(v, 2)
-  y_sq = lax.integer_pow(y, 2)
-  mean_sq = lax.integer_pow(mean, 2)
-  sqrt_term = lax.sqrt(4 * mean * y + mean_sq * y_sq)
-  x = mean + mean_sq * y / 2 - mean / 2 * sqrt_term
-  w = lax.select(lax.le(z,  mean / (mean + x)), x, mean_sq / x)
+  # Smaller root of the quadratic,
+  #   x = mean + mean**2 * y / 2 - mean / 2 * sqrt(4 * mean * y + mean**2 * y**2),
+  # written as mean / d to avoid cancellation when mean * y is large; then
+  # mean**2 / x == mean * d.
+  t = mean * y / 2
+  d = 1 + t + lax.sqrt(t) * lax.sqrt(t + 2)
+  x = mean / d
+  w = lax.select(lax.le(z,  mean / (mean + x)), x, mean * d)
   return w
 
 def geometric(key: Key | ArrayLike,  # TODO(jakevdp): make this Key
