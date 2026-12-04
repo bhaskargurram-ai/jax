@@ -3696,8 +3696,10 @@ def _t(key: Key, df, shape, dtype, out_sharding=None) -> Array:
   n = normal(key_n, shape, dtype, out_sharding=sample_s)
   two = lax._const(n, 2)
   half_df = lax.div(df, two)
-  g = gamma(key_g, half_df, shape, dtype, out_sharding=sample_s)
-  return n * jnp.sqrt(half_df / g)
+  # Work with log(g): for small df, g underflows to zero in float32 even though
+  # sqrt(half_df / g) is still representable.
+  log_g = loggamma(key_g, half_df, shape, dtype, out_sharding=sample_s)
+  return n * lax.exp((lax.log(half_df) - log_g) / two)
 
 
 def chisquare(key: Key | ArrayLike,  # TODO(jakevdp): make this Key

@@ -1520,6 +1520,26 @@ class DistributionsTest(RandomTestBase):
     self._CheckKolmogorovSmirnovCDF(samples, scipy.stats.t(df).cdf)
 
   @jtu.sample_product(
+      df=[0.05, 0.1],
+      dtype=jtu.dtypes.supported([np.float32, np.float64]),
+  )
+  def testTSmallDf(self, df, dtype):
+    # For small df the gamma variate in n * sqrt(df / 2 / g) used to underflow
+    # to zero in float32, so about 1.3% of samples at df=0.1 were +/-inf
+    # although P(|T| > finfo.max) is only about 1.2e-4.
+    key = self.make_key(0)
+    n = 100000
+    samples = np.asarray(random.t(key, df, shape=(n,), dtype=dtype))
+    finite = np.isfinite(samples)
+    dist = scipy.stats.t(df)
+    big = float(jnp.finfo(dtype).max)
+    expected_nonfinite = 2 * dist.sf(big) * n
+    self.assertLess(n - finite.sum(), 2 * expected_nonfinite + 20)
+    lo, hi = dist.cdf(-big), dist.cdf(big)
+    self._CheckKolmogorovSmirnovCDF(
+        samples[finite], lambda x: (dist.cdf(x) - lo) / (hi - lo))
+
+  @jtu.sample_product(
     dim=[1, 3, 5],
     dtype=float_dtypes,
     method=['svd', 'eigh', 'cholesky'],
